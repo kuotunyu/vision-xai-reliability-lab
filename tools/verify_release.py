@@ -355,6 +355,15 @@ def _verified_squash(commit: str, body: str) -> bool:
         return False
 
 
+def _verify_release_tags(root: Path) -> None:
+    # The original release is a lightweight tag. Compare the ref object directly.
+    tags = _git(
+        root, "for-each-ref", "--format=%(refname) %(objectname)", "refs/tags/"
+    ).splitlines()
+    if tags and tags != ["refs/tags/v0.1.0 99162b66dfb1fb1b051a1f851f17a62ccb8c24ae"]:
+        raise VerificationError("unexpected or moved release tag")
+
+
 def verify_git_identity_and_history(
     root: Path,
     *,
@@ -363,8 +372,7 @@ def verify_git_identity_and_history(
 ) -> None:
     tips = _history_tips(root)
     _verify_remote_boundary(root, allowed_origin=allowed_origin)
-    if _git(root, "tag", "--list").strip():
-        raise VerificationError("release candidate must not have tags")
+    _verify_release_tags(root)
     if not allow_dirty and _git(root, "status", "--porcelain=v1").strip():
         raise VerificationError("release candidate working tree is not clean")
 

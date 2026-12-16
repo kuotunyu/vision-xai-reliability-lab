@@ -63,3 +63,17 @@ def test_squash_requires_signed_commit_and_matching_merged_pr() -> None:
         with patch.object(gate, "_github_record", side_effect=[record, pr | invalid]):
             assert not gate._verified_squash(sha, "Update dependencies (#4)")
     assert not gate._verified_squash(sha, "No PR")
+
+
+def test_only_original_release_tag_is_allowed() -> None:
+    original = "refs/tags/v0.1.0 99162b66dfb1fb1b051a1f851f17a62ccb8c24ae"
+    for tags in ["", original + "\n"]:
+        with patch.object(gate, "_git", return_value=tags):
+            gate._verify_release_tags(Path("."))
+    for tags in [
+        original[:-1] + "0",
+        original.replace("v0.1.0", "v0.1.1"),
+        original + "\n" + original.replace("v0.1.0", "extra"),
+    ]:
+        with patch.object(gate, "_git", return_value=tags), pytest.raises(gate.VerificationError):
+            gate._verify_release_tags(Path("."))
