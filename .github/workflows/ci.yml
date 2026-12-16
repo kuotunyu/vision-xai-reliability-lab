@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   quality:
@@ -26,7 +27,12 @@ jobs:
       - run: uv run --no-sync mypy src tests app tools
       # Tests use PIL-generated synthetic fixtures only — no dataset, no GPU.
       - run: uv run --no-sync pytest -m "not real_data" --cov=vision_xai --cov=app --cov-report=term
-      - run: >-
+      - name: Verify release and both PR histories
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: >-
           uv run --no-sync python tools/verify_release.py --root . --git
           --allow-origin https://github.com/kuotunyu/vision-xai-reliability-lab.git
       - run: uv run --no-sync python tools/build_showcase.py --root . --output .artifacts/showcase
