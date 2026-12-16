@@ -1,6 +1,7 @@
 """Read-only verification of committed release evidence.
 
-This verifier intentionally uses only the Python standard library so it can run
+GitHub squash verification requires an authenticated gh CLI. Python uses only
+the standard library so the verifier can run
 before installing the project. It validates the narrow public evidence boundary;
 it does not regenerate the full experiment.
 """
@@ -10,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -290,17 +292,87 @@ def _verify_remote_boundary(root: Path, *, allowed_origin: str | None) -> None:
         raise VerificationError("release candidate has unexpected Git remote URL")
 
 
+PROJECT = "kuotunyu/vision-xai-reliability-lab"
+
+
+def _history_tips(root: Path) -> list[str]:
+    """On a PR audit both real histories, but test files from GitHub's merge tree."""
+    branch = _git(root, "branch", "--show-current").strip()
+    if branch == "main":
+        return ["HEAD"]
+    if (
+        not branch
+        and os.getenv("GITHUB_EVENT_NAME") == "pull_request"
+        and os.getenv("GITHUB_REPOSITORY") == PROJECT
+        and os.getenv("GITHUB_BASE_REF") == "main"
+        and re.fullmatch(r"refs/pull/[0-9]+/merge", os.getenv("GITHUB_REF", ""))
+    ):
+        tips = [os.getenv("PR_BASE_SHA", ""), os.getenv("PR_HEAD_SHA", "")]
+        if (
+            all(re.fullmatch(r"[0-9a-f]{40}", tip) for tip in tips)
+            and _git(root, "rev-parse", "HEAD").strip() == os.getenv("GITHUB_SHA")
+            and _git(root, "show", "-s", "--format=%P", "HEAD").split() == tips
+        ):
+            return tips
+    raise VerificationError("release candidate must be on branch main or a verified PR merge")
+
+
+def _github_record(resource: str) -> dict[str, Any]:
+    try:
+        result = subprocess.run(
+            ["gh", "api", f"repos/{PROJECT}/{resource}"],
+            capture_output=True,
+            check=True,
+            timeout=30,
+            encoding="utf-8",
+        )
+        data = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise VerificationError("could not verify GitHub merge with gh api") from exc
+    if not isinstance(data, dict):
+        raise VerificationError("invalid GitHub merge metadata")
+    return data
+
+
+def _verified_squash(commit: str, body: str) -> bool:
+    match = re.search(r"\(#([1-9][0-9]*)\)$", body.strip().split("\n", 1)[0])
+    if not match:
+        return False
+    record = _github_record(f"commits/{commit}")
+    pr = _github_record(f"pulls/{match[1]}")
+    try:
+        return (
+            record["sha"] == commit
+            and record["author"]["login"] == "kuotunyu"
+            and record["committer"]["login"] == "web-flow"
+            and record["commit"]["verification"]["verified"] is True
+            and len(record["parents"]) == 1
+            and pr["merged"] is True
+            and pr["base"]["ref"] == "main"
+            and pr["merge_commit_sha"] == commit
+        )
+    except (KeyError, TypeError):
+        return False
+
+
+def _verify_release_tags(root: Path) -> None:
+    # The original release is a lightweight tag. Compare the ref object directly.
+    tags = _git(
+        root, "for-each-ref", "--format=%(refname) %(objectname)", "refs/tags/"
+    ).splitlines()
+    if tags and tags != ["refs/tags/v0.1.0 99162b66dfb1fb1b051a1f851f17a62ccb8c24ae"]:
+        raise VerificationError("unexpected or moved release tag")
+
+
 def verify_git_identity_and_history(
     root: Path,
     *,
     allow_dirty: bool,
     allowed_origin: str | None,
 ) -> None:
-    if _git(root, "branch", "--show-current").strip() != "main":
-        raise VerificationError("release candidate must be on branch main")
+    tips = _history_tips(root)
     _verify_remote_boundary(root, allowed_origin=allowed_origin)
-    if _git(root, "tag", "--list").strip():
-        raise VerificationError("release candidate must not have tags")
+    _verify_release_tags(root)
     if not allow_dirty and _git(root, "status", "--porcelain=v1").strip():
         raise VerificationError("release candidate working tree is not clean")
 
@@ -308,6 +380,7 @@ def verify_git_identity_and_history(
         root,
         "log",
         "--format=%H%x1f%an <%ae>%x1f%cn <%ce>%x1f%B%x1e",
+        *tips,
     )
     if not records.strip():
         raise VerificationError("release candidate has no commits")
@@ -321,7 +394,10 @@ def verify_git_identity_and_history(
         if len(fields) != GIT_LOG_FIELD_COUNT:
             raise VerificationError("could not parse Git history record")
         commit, author, committer, body = fields
-        if author != EXPECTED_GIT_IDENTITY or committer != EXPECTED_GIT_IDENTITY:
+        if author != EXPECTED_GIT_IDENTITY or (
+            committer != EXPECTED_GIT_IDENTITY
+            and not (committer == "GitHub <noreply@github.com>" and _verified_squash(commit, body))
+        ):
             raise VerificationError(f"unexpected author or committer in {commit}")
         if trailer_pattern.search(body):
             raise VerificationError(f"forbidden contributor trailer in {commit}")

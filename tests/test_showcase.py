@@ -241,6 +241,11 @@ def test_primary_ci_builds_showcase_without_deployment() -> None:
         (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     )
     assert workflow["permissions"] == {"contents": "read"}
+    assert workflow["jobs"]["quality"]["permissions"] == {
+        "contents": "read",
+        "pull-requests": "read",
+    }
+    assert "permissions" not in workflow["jobs"]["docker"]
     quality_steps = workflow["jobs"]["quality"]["steps"]
     commands = "\n".join(step.get("run", "") for step in quality_steps)
 
